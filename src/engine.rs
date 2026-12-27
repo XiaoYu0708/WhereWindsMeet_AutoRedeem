@@ -16,10 +16,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MB_ICONASTERISK, MB_ICONHAND, MB_OK, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
 };
 
+use crate::calibrate::{self, Guard, Guide};
 use crate::codes::{self, Added, Item, Status, Store, Which};
 use crate::config::{self, Config, Point};
 use crate::flow::{self, Backend, Recorder, Stop};
+use crate::guide;
 use crate::hotkey::{self, Hotkey};
+use crate::layout::{Layout, Rows, View};
+use crate::locate;
 use crate::screen::{self, Frame};
 use crate::win::{self, Window};
 
@@ -35,9 +39,18 @@ struct Shared {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Phase {
     Idle,
-    /// 等使用者切回遊戲
-    Waiting,
+    /// 等使用者切回遊戲，切回後要做什麼
+    Waiting(Job),
+    /// 定位或校準中：目前在做什麼
+    Locating(String),
     Running { index: usize, total: usize, code: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Job {
+    Redeem,
+    Calibrate,
+    Test,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +73,8 @@ static STORE: Mutex<Option<Store>> = Mutex::new(None);
 static PHASE: Mutex<Phase> = Mutex::new(Phase::Idle);
 static NOTICE: Mutex<Option<Notice>> = Mutex::new(None);
 static BUSY: AtomicBool = AtomicBool::new(false);
+/// 校準中：Esc 也可以取消
+static CALIBRATING: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
 static CAPTURING: AtomicBool = AtomicBool::new(false);
 static CAPTURED: Mutex<Option<Option<String>>> = Mutex::new(None);
@@ -223,31 +238,72 @@ pub fn start(which: Which, wait_game: bool) {
         beep(MB_ICONHAND);
         return;
     }
-    spawn_job(wait_game, move |window| run_job(window, list));
+    spawn_job(Job::Redeem, wait_game, move |window| run_job(window, list));
 }
 
 /// 擷取一次遊戲畫面並顯示辨識結果，不送出任何輸入
 pub fn test_recognition() {
-    spawn_job(true, |window| {
+    spawn_job(Job::Test, true, |window| {
         let area = win::client_area(window).map_err(Stop::Error)?;
         let frame = win::capture(area).map_err(Stop::Error)?;
-        let r = screen::read(&frame, &current_config().detect);
-        let ok = r.screen != screen::Screen::Other;
-        Ok(Notice {
-            level: if ok { Level::Ok } else { Level::Warn },
-            title: format!("辨識結果：{}", r.screen.label()),
-            detail: format!("遊戲畫面 {}x{}。{}", area.width, area.height, r.describe()),
+        let cfg = current_config();
+        let found = locate::identify(&frame, &cfg.detect);
+        let size = format!("遊戲畫面 {}x{}", area.width, area.height);
+        Ok(match found {
+            Some((s, l)) => Notice {
+                level: Level::Ok,
+                title: format!("辨識結果：{}", s.label()),
+                detail: match s {
+                    screen::Screen::Dialog => size,
+                    _ => l.describe(frame.size()),
+                },
+            },
+            None => {
+                let v = View::guess(frame.size());
+                let r = Rows::ALL.map(|rows| {
+                    format!("{}：{}", rows.label(), screen::read(&frame, &cfg.detect, &Layout::new(rows, v, v)).describe())
+                });
+                Notice { level: Level::Warn, title: "辨識結果：認不出來".into(), detail: format!("{size}。{}", r.join("；")) }
+            }
         })
     });
 }
 
-fn spawn_job(wait_game: bool, job: impl FnOnce(Window) -> Result<Notice, Stop> + Send + 'static) {
+/// 校準位置。by_hand：跳過自動，直接請使用者點選
+pub fn calibrate(by_hand: bool) {
+    spawn_job(Job::Calibrate, true, move |window| {
+        let cfg = current_config();
+        log(format!("開始校準，停止鍵 {} 或 Esc", cfg.hotkeys.stop));
+        beep(MB_ICONASTERISK);
+        let t = win::local_time();
+        let time = format!("{:02}-{:02} {:02}:{:02}", t.wMonth, t.wDay, t.wHour, t.wMinute);
+        let mut backend = WinBackend::new(window);
+        CALIBRATING.store(true, Ordering::SeqCst);
+        let result = calibrate::run(&mut backend, &mut LiveRecorder, &cfg, by_hand, &time);
+        CALIBRATING.store(false, Ordering::SeqCst);
+        backend.finish();
+        let new = result?;
+        let c = new.calibration.clone().unwrap();
+        // 全部成功才寫入設定檔
+        update_config(new).map_err(|e| Stop::Calibration(Level::Error, e))?;
+        Ok(Notice {
+            level: Level::Ok,
+            title: "校準完成，位置正確".into(),
+            detail: format!(
+                "{}，遊戲畫面 {}x{}，{}。沒有送出任何兌換碼，可以直接按開始。",
+                if c.manual { "手動校準" } else { "自動校準" }, c.width, c.height, c.rows.label()
+            ),
+        })
+    });
+}
+
+fn spawn_job(kind: Job, wait_game: bool, job: impl FnOnce(Window) -> Result<Notice, Stop> + Send + 'static) {
     if BUSY.swap(true, Ordering::SeqCst) {
         return;
     }
     STOP.store(false, Ordering::SeqCst);
     clear_notice();
-    set_phase(Phase::Waiting);
+    set_phase(Phase::Waiting(kind));
     std::thread::spawn(move || {
         let result = wait_for_game(wait_game).and_then(job);
         let notice = result.unwrap_or_else(|e| {
@@ -307,12 +363,9 @@ fn run_job(window: Window, list: Vec<String>) -> Result<Notice, Stop> {
     }
     let area = win::client_area(window).map_err(Stop::Error)?;
     log(format!("開始兌換 {} 筆（遊戲畫面 {}x{}），停止鍵 {}", list.len(), area.width, area.height, cfg.hotkeys.stop));
-    if (area.width as f64 / area.height as f64 - 16.0 / 9.0).abs() > 0.03 {
-        log("注意：遊戲畫面不是 16:9，預設座標可能不準");
-    }
     beep(MB_ICONASTERISK);
 
-    let mut backend = WinBackend { window, t0: Instant::now(), held_keys: Vec::new(), left_down: false, clipboard: None };
+    let mut backend = WinBackend::new(window);
     let result = flow::run(&mut backend, &mut LiveRecorder, &cfg, &list);
     backend.finish();
 
@@ -368,6 +421,10 @@ impl Recorder for LiveRecorder {
     fn log(&mut self, msg: String) {
         log(msg);
     }
+
+    fn status(&mut self, text: &str) {
+        set_phase(Phase::Locating(text.into()));
+    }
 }
 
 // ---------------------------------------------------------------- 真實後端
@@ -378,9 +435,14 @@ struct WinBackend {
     held_keys: Vec<u16>,
     left_down: bool,
     clipboard: Option<win::ClipboardBackup>,
+    guide: Option<guide::Session>,
 }
 
 impl WinBackend {
+    fn new(window: Window) -> Self {
+        Self { window, t0: Instant::now(), held_keys: Vec::new(), left_down: false, clipboard: None, guide: None }
+    }
+
     fn screen_pos(&self, p: Point) -> Result<(i32, i32), String> {
         Ok(win::client_area(self.window)?.ratio_to_screen(p.x, p.y))
     }
@@ -480,6 +542,31 @@ impl Backend for WinBackend {
     }
 }
 
+impl Guide for WinBackend {
+    fn guide_start(&mut self) -> Result<(), String> {
+        self.guide = Some(guide::Session::start(self.window)?);
+        Ok(())
+    }
+
+    fn guide_show(&mut self, step: u8, text: &str, guard: Guard) {
+        if let Some(g) = &self.guide {
+            g.show(step, text, guard);
+        }
+        // 獨佔全螢幕看不到提示視窗時，靠主視窗、紀錄與提示音
+        set_phase(Phase::Locating(format!("第 {step} / 4 步：{text}")));
+        log(format!("校準第 {step} / 4 步：{text}"));
+        beep(MB_ICONASTERISK);
+    }
+
+    fn guide_click(&mut self) -> Option<Point> {
+        self.guide.as_ref()?.click()
+    }
+
+    fn guide_end(&mut self) {
+        self.guide = None;
+    }
+}
+
 // ---------------------------------------------------------------- 快捷鍵錄製
 
 /// 直接輪詢鍵盤狀態。錄製時本程式視窗在前景，按鍵只會送到自己。
@@ -534,6 +621,10 @@ fn handle_key(vk: u16) -> bool {
     let guard = SHARED.read().unwrap();
     let Some(s) = guard.as_ref() else { return false };
     if BUSY.load(Ordering::SeqCst) {
+        if vk == hotkey::VK_ESCAPE && CALIBRATING.load(Ordering::SeqCst) {
+            STOP.store(true, Ordering::SeqCst);
+            return true;
+        }
         // 執行中只看停止鍵本身，不管修飾鍵：工具可能正按著 Ctrl 貼上
         if vk == s.stop.vk {
             STOP.store(true, Ordering::SeqCst);
@@ -591,6 +682,12 @@ pub fn preview(phase: Phase, notice: Option<Notice>) {
     BUSY.store(phase != Phase::Idle, Ordering::SeqCst);
     *NOTICE.lock().unwrap() = notice;
     set_phase(phase);
+}
+
+/// 只改記憶體裡的設定，不寫檔
+#[cfg(feature = "preview")]
+pub fn preview_config(cfg: Config) {
+    apply(cfg).unwrap();
 }
 
 #[cfg(feature = "preview")]

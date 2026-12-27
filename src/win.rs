@@ -155,12 +155,19 @@ pub fn pointer_on(w: Window, x: i32, y: i32) -> Result<(), String> {
         if (pt.x - x).abs() > 3 || (pt.y - y).abs() > 3 {
             return Err("滑鼠被移開了（執行中請不要動滑鼠）".into());
         }
-        let under = WindowFromPoint(pt);
-        if under.is_null() || process_id(under) != process_id(w as HWND) {
-            return Err("點擊位置被其他視窗蓋住了".into());
-        }
+    }
+    if !point_belongs_to(w, pt) {
+        return Err("點擊位置被其他視窗蓋住了".into());
     }
     Ok(())
+}
+
+/// 螢幕上這一點最上層的視窗是否屬於 w 的程式（會略過滑鼠可穿透的視窗）
+pub fn point_belongs_to(w: Window, pt: POINT) -> bool {
+    unsafe {
+        let under = WindowFromPoint(pt);
+        !under.is_null() && process_id(under) == process_id(w as HWND)
+    }
 }
 
 // ---------------------------------------------------------------- 畫面擷取
@@ -488,7 +495,11 @@ mod tests {
 
     #[test]
     fn capture_and_identity() {
-        // 只讀取螢幕左上角一小塊與前景程式，不送任何輸入
+        // 只讀取螢幕左上角一小塊與前景程式，不送任何輸入。鎖定畫面或遠端桌面斷線時沒有畫面可讀
+        if unsafe { GetForegroundWindow() }.is_null() {
+            println!("略過：目前沒有可擷取的桌面");
+            return;
+        }
         let f = capture(ClientArea { left: 0, top: 0, width: 64, height: 32 }).unwrap();
         assert_eq!(f.bgra.len(), 64 * 32 * 4);
         assert!(!foreground_is_self());

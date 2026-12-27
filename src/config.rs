@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 use crate::hotkey;
+use crate::layout::{Calibration, Layout};
 
 /// 遊戲畫面座標的基準大小（使用者提供的截圖），程式內一律換算成比例
 pub const REF_W: f64 = 2000.0;
@@ -30,6 +31,9 @@ pub struct Config {
     pub delays: Delays,
     pub points: Points,
     pub detect: Detect,
+    /// 自動定位沒把握時的備援。沒有校準過就沒有這一段
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calibration: Option<Calibration>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -87,6 +91,7 @@ pub struct Delays {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
+/// 校準時存下的點擊位置
 pub struct Points {
     pub entry: Point,
     pub input: Point,
@@ -174,6 +179,14 @@ impl Default for Detect {
 }
 
 impl Config {
+    /// 取消校準，點擊位置回到預設。手動校準會一併調整辨識門檻，所以也還原
+    pub fn reset_calibration(&mut self) {
+        if self.calibration.take().is_some_and(|c| c.manual) {
+            self.detect = Detect::default();
+        }
+        self.points = Points::default();
+    }
+
     /// 檢查快捷鍵與座標，並把數值限制在合理範圍
     pub fn validated(mut self) -> Result<Self, String> {
         let start = hotkey::parse_hotkey(&self.hotkeys.start).map_err(|e| format!("開始快捷鍵：{e}"))?;
@@ -189,10 +202,10 @@ impl Config {
             p.x = p.x.clamp(0.0, 0.999);
             p.y = p.y.clamp(0.0, 0.999);
         }
-        // 空白處若落在這些範圍，會點到設定項目、對話框或返回／客服按鈕
-        let (bx, by) = (p.blank.x * REF_W, p.blank.y * REF_H);
-        if bx < 1160.0 || by < 120.0 || (355.0..=770.0).contains(&by) || by > 1000.0 {
-            return Err("「空白處」必須在右側空白：X 0.58 以上，Y 0.685–0.888（或 0.107–0.315），才不會點到設定、對話框或客服按鈕".into());
+        // 點擊位置只有搭配校準資料時才會用到
+        if let Some(c) = &self.calibration {
+            c.validate()?;
+            Layout::from_calibration(c, &self.points).check_blank()?;
         }
         let d = &mut self.delays;
         for v in [
@@ -253,6 +266,7 @@ pub fn save(path: &Path, cfg: &Config) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::{Rows, View};
 
     #[test]
     fn roundtrip() {
@@ -272,6 +286,34 @@ mod tests {
         assert_eq!(c.points, Points::default());
     }
 
+    /// v0.1.0 產生的設定檔要能照常讀取，存回去也不會多出校準資料
+    #[test]
+    fn reads_v0_1_0_file() {
+        let old = "[hotkeys]\nstart = \"F6\"\nstop = \"F8\"\n\n[input]\ntype_mode = \"clipboard\"\nconfirm = \"click\"\n\
+            clear_backspaces = 20\ncheck_typed = true\nscreenshots = true\n\n[delays]\ninterval_ms = 1800\n\n\
+            [points.entry]\nx = 0.5395\ny = 0.3048888888888889\n\n[points.blank]\nx = 0.85\ny = 0.7822222222222223\n\n\
+            [detect]\nblank_bright_min = 150.0\n";
+        let c = parse(old).unwrap();
+        assert_eq!((c.hotkeys.start.as_str(), c.delays.interval_ms), ("F6", 1800));
+        assert_eq!(c.points, Points::default());
+        assert_eq!(c.calibration, None);
+        assert!(!render(&c).unwrap().contains("calibration"));
+    }
+
+    #[test]
+    fn calibration_roundtrip_and_reset() {
+        let v = View::from_pixels(0.96, 0.0, 3.0, (1920, 1200));
+        let mut c = Config {
+            calibration: Some(Calibration { width: 1920, height: 1200, time: "12-28 14:00".into(), manual: true, rows: Rows::Two, home: v, dialog: v }),
+            ..Config::default()
+        };
+        c.points = Layout::new(Rows::Two, v, v).points;
+        c.detect.button_contrast = 6.0;
+        assert_eq!(parse(&render(&c).unwrap()).unwrap(), c);
+        c.reset_calibration();
+        assert_eq!(c, Config::default());
+    }
+
     #[test]
     fn rejects_unsafe_values() {
         assert!(parse("[hotkeys]\nstart = \"F8\"\n").is_err());
@@ -279,6 +321,11 @@ mod tests {
         // 空白處改到左側設定項目、對話框橫帶、返回箭頭、客服按鈕都要拒絕
         for (x, y) in [(500.0, 880.0), (1700.0, 560.0), (1900.0, 70.0), (1850.0, 1050.0)] {
             let mut c = Config::default();
+            c.calibration = Some(Calibration {
+                width: 1920, height: 1080, time: String::new(), manual: true, rows: Rows::Three,
+                home: View::IDENTITY, dialog: View::IDENTITY,
+            });
+            assert!(c.clone().validated().is_ok());
             c.points.blank = Point::from_ref(x, y);
             assert!(c.validated().is_err(), "{x},{y}");
         }

@@ -7,7 +7,9 @@ use redeem_helper::{
     app,
     codes::{Status, Store},
     config::Config,
-    engine::{self, Level, Notice, Phase},
+    engine::{self, Job, Level, Notice, Phase},
+    flow::Stop,
+    layout::{Calibration, Rows, View},
 };
 
 type Setup = fn(&mut app::App);
@@ -18,7 +20,7 @@ const SCENES: &[(&str, Vec2, f32, Setup, &[(f32, f32)])] = &[
     ("02-list", vec2(520.0, 700.0), 1.0, |_| fill(20, 0), &[]),
     ("03-waiting", vec2(520.0, 700.0), 1.0, |_| {
         fill(20, 0);
-        engine::preview(Phase::Waiting, None);
+        engine::preview(Phase::Waiting(Job::Redeem), None);
     }, &[]),
     ("04-running", vec2(520.0, 700.0), 1.0, running, &[]),
     ("05-done", vec2(520.0, 700.0), 1.0, done, &[]),
@@ -38,8 +40,46 @@ const SCENES: &[(&str, Vec2, f32, Setup, &[(f32, f32)])] = &[
     ("15-focus", vec2(520.0, 700.0), 1.0, |_| fill(20, 4), &[(-1.0, 0.0), (-1.0, 0.0), (-1.0, 0.0)]),
     ("16-menu", vec2(520.0, 700.0), 1.0, |_| fill(20, 4), &[(470.0, 640.0)]),
     ("17-clear-confirm", vec2(520.0, 700.0), 1.0, |_| fill(20, 4), &[(470.0, 640.0), (420.0, 558.0)]),
-    ("18-advanced", vec2(520.0, 1240.0), 1.0, |a| a.tab = app::Tab::Settings, &[(90.0, 862.0), (90.0, 820.0)]),
+    ("18-advanced", vec2(520.0, 1240.0), 1.0, |a| a.tab = app::Tab::Settings, &[(90.0, 865.0), (90.0, 822.0)]),
+    ("19-calibrate-wait", vec2(520.0, 700.0), 1.0, |_| {
+        fill(20, 0);
+        engine::preview(Phase::Waiting(Job::Calibrate), None);
+    }, &[]),
+    ("20-calibrate-manual", vec2(420.0, 480.0), 1.0, |_| {
+        fill(20, 0);
+        let text = "第 1 / 4 步：剛才可能打開了別的頁面，請先手動關掉。回到「設定 → 其他」後，用左鍵點「兌換碼（兑换码）」那一列右邊的 >>";
+        engine::preview(Phase::Locating(text.into()), None);
+    }, &[]),
+    ("21-calibrated", vec2(520.0, 700.0), 1.0, calibrated, &[]),
+    ("22-min-calibrated", vec2(420.0, 480.0), 1.0, |_| {
+        fill(20, 4);
+        calibration();
+    }, &[]),
+    ("23-settings-calibrated", vec2(520.0, 1240.0), 1.0, |a| {
+        calibration();
+        a.tab = app::Tab::Settings;
+    }, &[]),
+    ("24-not-found", vec2(520.0, 700.0), 1.0, |_| {
+        fill(20, 0);
+        let why = "請先在遊戲打開「設定 → 其他」，清單捲到最上面，滑鼠移到右邊空白處";
+        engine::preview(Phase::Idle, Some(Stop::NotHome(why.into(), String::new()).notice()));
+    }, &[]),
+    ("25-150pct-min-calibrate", vec2(420.0, 480.0), 1.5, |_| engine::preview(Phase::Waiting(Job::Calibrate), None), &[]),
 ];
+
+fn calibration() {
+    let v = View::IDENTITY;
+    let calibration =
+        Some(Calibration { width: 2560, height: 1600, time: "12-28 14:05".into(), manual: true, rows: Rows::Two, home: v, dialog: v });
+    engine::preview_config(Config { calibration, ..Config::default() });
+}
+
+fn calibrated(_: &mut app::App) {
+    fill(20, 0);
+    calibration();
+    let detail = "手動校準，遊戲畫面 2560x1600，兩列版型。沒有送出任何兌換碼，可以直接按開始。";
+    engine::preview(Phase::Idle, Some(Notice { level: Level::Ok, title: "校準完成，位置正確".into(), detail: detail.into() }));
+}
 
 fn fill(total: usize, processed: usize) {
     engine::preview(Phase::Idle, None);
@@ -74,7 +114,7 @@ fn done(_: &mut app::App) {
 
 fn error(_: &mut app::App) {
     fill(20, 2);
-    engine::preview(Phase::Idle, Some(redeem_helper::flow::Stop::NoReturn("量測值".into()).notice()));
+    engine::preview(Phase::Idle, Some(Stop::NoReturn("量測值".into()).notice()));
 }
 
 struct Preview {
@@ -120,6 +160,7 @@ impl eframe::App for Preview {
         match self.frame {
             1 => {
                 self.app.tab = app::Tab::Redeem;
+                engine::preview_config(Config::default());
                 ctx.memory_mut(|m| m.close_popup());
                 setup(&mut self.app);
                 ctx.set_zoom_factor(zoom / self.native);

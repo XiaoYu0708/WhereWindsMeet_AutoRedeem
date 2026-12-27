@@ -5,8 +5,8 @@ use std::time::Duration;
 use eframe::egui::{self, vec2, Align, Color32, Layout, RichText, Ui};
 
 use crate::codes::{Item, Status, Which};
-use crate::config::{self, Config, ConfirmMode, Delays, Detect, Point, Points, TypeMode};
-use crate::engine::{self, Level, Notice, Phase};
+use crate::config::{self, Config, ConfirmMode, Delays, Detect, TypeMode};
+use crate::engine::{self, Job, Level, Notice, Phase};
 use crate::theme::{self, btn, hint, icon_btn, small, strong, Icon, Kind};
 use crate::{win, TITLE, VERSION};
 
@@ -100,6 +100,13 @@ fn paste() {
 
 impl App {
     fn apply_changes(&mut self, ctx: &egui::Context) {
+        // 校準完成後設定是由背景執行緒寫入的，先同步過來
+        let current = engine::current_config();
+        if current != self.applied {
+            self.draft = current.clone();
+            self.applied = current;
+            self.failed = None;
+        }
         // 拖曳數值時先不存，放開滑鼠才存
         if self.draft == self.applied || ctx.input(|i| i.pointer.any_down()) || self.failed.as_ref() == Some(&self.draft)
         {
@@ -246,6 +253,28 @@ impl App {
                 add_codes(&std::mem::take(&mut self.manual));
             }
         });
+        self.calibration(ui);
+    }
+
+    /// 校準狀態一行與次要按鈕
+    fn calibration(&self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let tip = "平常不用按，每次開始都會自動定位。\n用來先測試一次，或自動找不到時手動指定位置";
+            if btn(Kind::Line, Icon::Target, "校準位置").show(ui, true).on_hover_text(tip).clicked() {
+                engine::calibrate(false);
+            }
+            ui.add(egui::Label::new(small(self.calibration_status())).wrap());
+        });
+    }
+
+    fn calibration_status(&self) -> String {
+        match &self.applied.calibration {
+            None => "位置：開始時自動定位（預設）".into(),
+            Some(c) => format!(
+                "已校準（{}）{}x{}\n{}",
+                if c.manual { "手動" } else { "自動" }, c.width, c.height, c.time
+            ),
+        }
     }
 
     fn rerun(&self, ui: &mut Ui, kind: Kind, failed: usize, width: Option<f32>) {
@@ -269,6 +298,14 @@ impl App {
                 .on_hover_text(&code);
             theme::progress(ui, index, total);
             hint(ui, "執行中不要動滑鼠和鍵盤；切到其他視窗會自動停止。");
+        } else if let Phase::Locating(text) = phase {
+            theme::heading(ui, "定位中", |_| {});
+            hint(ui, text);
+        } else if phase == Phase::Waiting(Job::Calibrate) {
+            theme::heading(ui, "請切回遊戲", |ui| {
+                ui.label(strong("等待中", 15.0).color(theme::WARN));
+            });
+            hint(ui, "20 秒內切回遊戲，停在「設定 → 其他」，清單捲到最上面。\n自動校準時不要動滑鼠；聽到提示音、看到畫面下方出現提示時，再照著點。");
         } else {
             theme::heading(ui, "請切回遊戲", |ui| {
                 ui.label(strong("等待中", 15.0).color(theme::WARN));
@@ -423,11 +460,20 @@ impl App {
                 self.input_settings(ui);
             });
             theme::panel(ui, |ui| {
-                theme::heading(ui, "畫面辨識", |_| {});
-                hint(ui, "沒辦法開始時用這個檢查，只看畫面、不會點擊。\n按下後 20 秒內切回遊戲，再切回來看結果。");
-                if btn(Kind::Line, Icon::Eye, "測試辨識").show(ui, true).clicked() {
-                    engine::test_recognition();
-                }
+                theme::heading(ui, "定位", |_| {});
+                hint(ui, "每次開始都會自動找到按鈕，平常不用校準。\n開始時說找不到位置，再按「校準位置」；還是不行就用「手動校準」。");
+                self.calibration(ui);
+                ui.horizontal_wrapped(|ui| {
+                    if btn(Kind::Line, Icon::Pointer, "手動校準").show(ui, true).on_hover_text("在遊戲裡依提示點 4 個位置").clicked() {
+                        engine::calibrate(true);
+                    }
+                    if btn(Kind::Line, Icon::Eye, "測試辨識").show(ui, true).on_hover_text("只看畫面，不會點擊").clicked() {
+                        engine::test_recognition();
+                    }
+                    if btn(Kind::Line, Icon::Refresh, "還原預設").show(ui, self.applied.calibration.is_some()).clicked() {
+                        self.draft.reset_calibration();
+                    }
+                });
             });
             theme::panel(ui, |ui| {
                 theme::heading(ui, "進階", |ui| {
@@ -485,7 +531,7 @@ impl App {
             TypeMode::Unicode => "逐字輸入（備用）",
         };
         let confirm = |m| match m {
-            ConfirmMode::Click => "滑鼠點「确认」",
+            ConfirmMode::Click => "滑鼠點「確認（确认）」",
             ConfirmMode::Space => "按空白鍵",
             ConfirmMode::Enter => "按 Enter",
         };
@@ -511,7 +557,7 @@ impl App {
     }
 
     fn advanced(&mut self, ui: &mut Ui) {
-        let Config { delays: d, points: p, detect: t, input, .. } = &mut self.draft;
+        let Config { delays: d, detect: t, input, .. } = &mut self.draft;
         egui::CollapsingHeader::new("等待時間").show(ui, |ui| {
             for (label, v, tip) in [
                 ("兌換間隔", &mut d.interval_ms, "處理完一個碼到開始下一個之間"),
@@ -538,23 +584,6 @@ impl App {
             });
             if btn(Kind::Line, Icon::Refresh, "還原預設時間").show(ui, true).clicked() {
                 *d = Delays::default();
-            }
-        });
-        egui::CollapsingHeader::new("點擊位置").show(ui, |ui| {
-            hint(ui, "遊戲畫面的比例，0 是左／上，1 是右／下。");
-            let row = |ui: &mut Ui, label: &str, p: &mut Point| {
-                setting(ui, label, |ui| {
-                    for (name, v) in [("X ", &mut p.x), ("Y ", &mut p.y)] {
-                        ui.add(egui::DragValue::new(v).prefix(name).range(0.0..=1.0).speed(0.0005).fixed_decimals(4));
-                    }
-                });
-            };
-            row(ui, "兑换码 >>", &mut p.entry);
-            row(ui, "輸入框", &mut p.input);
-            row(ui, "确认", &mut p.confirm);
-            row(ui, "右下空白處", &mut p.blank);
-            if btn(Kind::Line, Icon::Refresh, "還原預設位置").show(ui, true).clicked() {
-                *p = Points::default();
             }
         });
         egui::CollapsingHeader::new("辨識門檻").show(ui, |ui| {

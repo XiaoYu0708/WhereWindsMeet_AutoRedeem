@@ -1,6 +1,6 @@
 [package]
 name = "redeem-helper"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "燕雲十六聲兌換碼自動兌換：在自己的帳號裡逐一輸入兌換碼"
 repository = "https://github.com/XiaoYu0708/WhereWindsMeet_AutoRedeem"
@@ -65,3 +65,5 @@ strip = true
 # rustup 內建的精簡版 mingw ld 連結未經 LTO 的 eframe 會無訊息失敗，debug 版也開 LTO
 [profile.dev]
 lto = "fat"
+# 測試會比對大張畫面，不最佳化太慢
+opt-level = 2
