@@ -1,0 +1,11 @@
+/target
+/dist
+# 執行時產生的個人資料
+/config.toml
+/progress*.json
+/progress.tmp
+/redeemed-codes-*
+/screenshots
+*.log
+# 本機專用（各自的編譯輸出路徑）
+/.cargo/config.toml

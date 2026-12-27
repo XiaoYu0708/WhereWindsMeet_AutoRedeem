@@ -1,0 +1,67 @@
+[package]
+name = "redeem-helper"
+version = "0.1.0"
+edition = "2021"
+description = "燕雲十六聲兌換碼自動兌換：在自己的帳號裡逐一輸入兌換碼"
+repository = "https://github.com/XiaoYu0708/WhereWindsMeet_AutoRedeem"
+publish = false
+
+# 程式都放在 lib，exe 只是入口。只有 exe 會嵌入 requireAdministrator，cargo test 不需要提權
+[lib]
+name = "redeem_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "RedeemHelper"
+path = "src/main.rs"
+test = false
+doc = false
+
+[features]
+# 介面截圖用（examples/preview.rs）；正式 exe 不開
+preview = []
+
+[[example]]
+name = "preview"
+required-features = ["preview"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow"] }
+# 只用來存 PNG 截圖（eframe 本來就會編譯它）
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# exe 的圖示、版本資訊、manifest（build.rs）
+[build-dependencies]
+embed-resource = "3"
+
+[dependencies.windows-sys]
+version = "0.59"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# rustup 內建的精簡版 mingw ld 連結未經 LTO 的 eframe 會無訊息失敗，debug 版也開 LTO
+[profile.dev]
+lto = "fat"
