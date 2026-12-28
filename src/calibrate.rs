@@ -9,7 +9,7 @@ use crate::engine::Level;
 use crate::flow::{Backend, Flow, Recorder, Stop, R, SCAN_HOME_MS};
 use crate::layout::{Calibration, Layout, Rows, View};
 use crate::locate;
-use crate::screen::{Frame, Screen};
+use crate::screen::{self, Frame, Screen};
 
 /// 手動校準每一步最多等多久
 pub const STEP_TIMEOUT_MS: u64 = 60_000;
@@ -241,7 +241,14 @@ fn manual<B: Backend + Guide, C: Recorder>(f: &mut Flow<B, C>, clicked: bool) ->
 
     match locate::thresholds(&home, &dialog, &layout, &f.cfg.detect) {
         Some(detect) => Ok(Found { layout, home, dialog, detect, manual: true }),
-        None => fail("畫面的明暗差異太小，無法可靠辨識。請關閉 HDR、夜間模式或濾鏡後再校準"),
+        None => {
+            // 寫進紀錄，才知道是哪一項不符合
+            for (name, x) in [("設定畫面", &home), ("兌換視窗", &dialog)] {
+                let r = screen::read(x, &f.cfg.detect, &layout);
+                f.rec.log(format!("量測值（{name}）：{}", r.describe()));
+            }
+            fail("位置都點對了，但畫面的明暗和預期不同，無法可靠辨識。請先關閉 HDR、夜間模式或濾鏡再試；沒有開這些的話，請回報 RedeemHelper.log")
+        }
     }
 }
 
@@ -380,6 +387,26 @@ pub mod tests {
         c.g.cfg = new;
         assert_eq!(c.run(Which::Pending), Ok(()));
         assert_eq!(c.g.submitted, ["GOOD1", "BAD1"]);
+    }
+
+    /// 換到前兩列開關停用的帳號：自動、手動校準都能完成，也能兌換
+    #[test]
+    fn disabled_switches_account() {
+        for rows in Rows::ALL {
+            for by_hand in [false, true] {
+                let mut g = game_rows(rows, (960, 540), 1.0);
+                g.home_shot = Some(fake::disabled(&fake::home_in(g.size, &g.truth), &g.truth, 2));
+                let y = rows.entry_y();
+                g.user.clicks = vec![(false, 1085.0 + rows.dx(), y + 6.0), FOUR[1], FOUR[2], FOUR[3]];
+                let mut c = Case::new("disabled", "GOOD1 BAD1", g);
+                let new = calibrated_by(&mut c, by_hand).unwrap();
+                assert_eq!(new.calibration.as_ref().unwrap().manual, by_hand);
+                assert_eq!(new.detect, Config::default().detect, "不用改門檻");
+                c.g.cfg = new;
+                assert_eq!(c.run(Which::Pending), Ok(()));
+                assert_eq!(c.g.submitted, ["GOOD1", "BAD1"]);
+            }
+        }
     }
 
     /// 兩列版型也能手動校準；直接選手動時工具不會自己點 >>

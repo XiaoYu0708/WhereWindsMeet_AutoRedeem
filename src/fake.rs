@@ -178,6 +178,16 @@ fn compose(size: (usize, usize), f: impl Fn(f64, f64) -> [f64; 3]) -> Frame {
     out
 }
 
+/// 安全設定的前 n 列開關是停用的：兩邊都是淺色，看不出開或關
+pub fn disabled(src: &Frame, l: &Layout, n: usize) -> Frame {
+    let (mut f, dx) = (src.clone(), l.rows.dx());
+    for (i, y) in l.rows.switches().into_iter().take(n).enumerate() {
+        f.fill_at(&l.home, (704.0 + dx, y - 27.0, 908.0 + dx, y + 27.0), 203);
+        f.fill_at(&l.home, (908.0 + dx, y - 27.0, 1111.0 + dx, y + 27.0), 209 - 10 * i as u8);
+    }
+    f
+}
+
 /// 把清單區（y 170 以下）往上捲 dy（基準座標）。只適用於縮放等於寬度比例的截圖
 pub fn scrolled(src: &Frame, dy: f64) -> Frame {
     let mut f = src.clone();

@@ -165,7 +165,9 @@ fn home_gate(p: &Probe, rows: Rows, loose: bool) -> bool {
         let b = p.mean((1050.0 + dx, y - 18.0, 1100.0 + dx, y + 18.0));
         a.min(b) / a.max(b).max(1.0)
     };
-    rows.switches().iter().filter(|&&y| ratio(y) < if loose { 0.92 } else { 0.85 }).count() >= 3
+    // 手動時其他條件較寬，多要求一列，才不會接受點錯的列
+    let (max, need) = if loose { (0.92, screen::SWITCHES_MIN + 1) } else { (0.85, screen::SWITCHES_MIN) };
+    rows.switches().iter().filter(|&&y| ratio(y) < max).count() >= need
 }
 
 const INPUT: Rect = (678.0, 547.0, 1341.0, 597.0);
@@ -521,10 +523,12 @@ pub fn thresholds(home: &Frame, dialog: &Frame, l: &Layout, d: &Detect) -> Optio
     let (h, g) = (screen::read(home, d, l), screen::read(dialog, d, l));
     let mut toggles = h.toggles;
     toggles.sort_by(f64::total_cmp);
+    // 停用的開關沒有深淺差，只看必須認出的那幾列
+    let toggle = toggles[screen::SWITCHES_MIN - 1];
     let button = h.buttons.iter().copied().fold(f64::MAX, f64::min);
     let gap_button = h.gaps.iter().copied().fold(0.0, f64::max);
     let gap = h.blank - g.blank;
-    if gap < 30.0 || button < 5.0 || button < gap_button * 1.5 || toggles[2] > 0.9 || g.input < 5.0 || g.esc.min(g.space) < 20.0 {
+    if gap < 30.0 || button < 5.0 || button < gap_button * 1.5 || toggle > 0.9 || g.input < 5.0 || g.esc.min(g.space) < 20.0 {
         return None;
     }
     let new = Detect {
@@ -532,7 +536,7 @@ pub fn thresholds(home: &Frame, dialog: &Frame, l: &Layout, d: &Detect) -> Optio
         blank_dark_max: g.blank + gap * 0.4,
         bar_dark_max: d.bar_dark_max.max(h.bar.max(g.bar) + 15.0),
         button_contrast: d.button_contrast.min(button * 0.6),
-        toggle_ratio_max: d.toggle_ratio_max.max((toggles[2] + 1.0) / 2.0),
+        toggle_ratio_max: d.toggle_ratio_max.max((toggle + 1.0) / 2.0),
         input_contrast: d.input_contrast.min(g.input * 0.5),
         keycap_contrast: d.keycap_contrast.min(g.esc.min(g.space) * 0.5),
         typed_percent: d.typed_percent,
@@ -603,6 +607,10 @@ mod tests {
                         let (h, g) = (compose_home(src, size, &l), compose_dialog(src, dialog, size, &l));
                         check(name, size, &l, &h, &g);
                         check(&format!("{name}＋覆蓋層"), size, &l, &overlaid(&h, &l.home), &overlaid(&g, &l.home));
+                        for n in 1..=4 - screen::SWITCHES_MIN {
+                            let h = fake::disabled(&h, &l, n);
+                            check(&format!("{name}＋停用 {n} 列"), size, &l, &h, &g);
+                        }
                     }
                 });
             }
@@ -695,6 +703,14 @@ mod tests {
             for dy in [8.0, 12.0, 20.0, 35.0, 50.0, 66.0, 70.0, 74.0, 105.0, 140.0, 210.0, 224.0, 400.0] {
                 miss(&scrolled(&real, dy), &format!("{name} 捲動 {dy}"));
             }
+            // 前幾列開關停用時，捲動過的一樣不能誤認
+            let l = find_home(&real, &d).unwrap();
+            for n in 1..=4 - screen::SWITCHES_MIN {
+                let off = fake::disabled(&real, &l, n);
+                for dy in [8.0, 12.0, 20.0, 35.0, 50.0, 66.0, 70.0, 74.0, 105.0, 140.0, 210.0, 224.0, 400.0] {
+                    miss(&scrolled(&off, dy), &format!("{name} 停用 {n} 列、捲動 {dy}"));
+                }
+            }
         }
         // 缺一個方塊
         for y in [273.0, 343.0, 413.0] {
@@ -757,7 +773,7 @@ mod tests {
         for (rows, name) in [(Rows::Three, "home.png"), (Rows::Two, "home-two-rows.png")] {
             let l = arrange_rows(rows, size, 1.0);
             let h = fixture(name);
-            let home = compose_home(&h, size, &l).map(|c| 90.0 + c * 0.35);
+            let home = fake::disabled(&compose_home(&h, size, &l), &l, 2).map(|c| 90.0 + c * 0.35);
             let dialog = compose_dialog(&h, &g, size, &l).map(|c| 70.0 + c * 0.42);
             assert!(find_home(&home, &d).is_err());
             let click = |y: f64| l.home.point(1085.0 + rows.dx(), y + 6.0);

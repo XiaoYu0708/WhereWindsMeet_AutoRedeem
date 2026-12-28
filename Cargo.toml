@@ -1,6 +1,6 @@
 [package]
 name = "redeem-helper"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "燕雲十六聲兌換碼自動兌換：在自己的帳號裡逐一輸入兌換碼"
 repository = "https://github.com/XiaoYu0708/WhereWindsMeet_AutoRedeem"

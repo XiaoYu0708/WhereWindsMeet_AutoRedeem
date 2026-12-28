@@ -43,6 +43,8 @@ const TITLE_COLUMNS: [(f64, f64); 4] = [(300.0, 480.0), (480.0, 660.0), (660.0, 
 const FOURTH_CHAR: (f64, f64) = (229.0, 247.0);
 /// 清單左邊，正常是乾淨的底圖；有東西就是被語音名單等覆蓋層蓋住
 const LEFT_MARGIN: (f64, f64) = (30.0, 120.0);
+/// 四列開關至少要認出幾列。有些帳號的前幾列是停用的，兩邊一樣淺，看不出深色的一邊
+pub const SWITCHES_MIN: usize = 1;
 // ---- 畫面二
 const INPUT_BOX: Rect = (930.0, 552.0, 1330.0, 592.0);
 const INPUT_SIDE: Rect = (1380.0, 552.0, 1600.0, 592.0);
@@ -121,7 +123,7 @@ pub struct Reading {
     pub buttons: Vec<f64>,
     /// 不該有方塊的位置（上面、下面、標題列）
     pub gaps: [f64; 3],
-    /// 四列開關的深淺比（一定有一邊是深色）
+    /// 四列開關的深淺比。可以使用的開關一定有一邊是深色；停用的接近 1
     pub toggles: [f64; 4],
     /// 「帳戶資訊」橫線比上下暗多少
     pub title: f64,
@@ -197,8 +199,7 @@ pub fn read(f: &Frame, d: &Detect, l: &Layout) -> Reading {
         && r.gaps.iter().all(|&g| g < d.button_contrast)
         && r.title >= d.button_contrast * 0.4
         && r.label
-        && r.toggles[0] <= d.toggle_ratio_max
-        && r.toggles.iter().filter(|&&t| t <= d.toggle_ratio_max).count() >= 3;
+        && r.toggles.iter().filter(|&&t| t <= d.toggle_ratio_max).count() >= SWITCHES_MIN;
     let is_dialog = r.blank <= d.blank_dark_max
         && r.bar <= d.bar_dark_max
         && r.input >= d.input_contrast
