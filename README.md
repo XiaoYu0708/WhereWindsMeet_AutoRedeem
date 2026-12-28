@@ -7,8 +7,8 @@
 
 ## 使用步驟
 
-1. 到 [Releases](https://github.com/XiaoYu0708/WhereWindsMeet_AutoRedeem/releases) 下載 `RedeemHelper.exe`（免安裝；zip 另附說明檔），放在一個**可以寫入**的資料夾（例如桌面的新資料夾，不要放在 `Program Files`）。
-2. 雙擊執行，允許系統管理員權限。每次開啟都會詢問，不允許就不會啟動。
+1. 到 [Releases](https://github.com/XiaoYu0708/WhereWindsMeet_AutoRedeem/releases) 下載 `RedeemHelper-v<版本>.zip`，**先解壓縮**（免安裝，內含 `RedeemHelper.exe` 與說明檔）到一個**可以寫入**的資料夾（例如桌面的新資料夾，不要放在 `Program Files`）。
+2. 雙擊 `RedeemHelper.exe` 執行，允許系統管理員權限。每次開啟都會詢問，不允許就不會啟動。
 3. 在兌換碼網頁按「複製未兌換」，回到本工具按「從剪貼簿貼上」。
 4. 在遊戲打開「設定 → 其他」，**清單捲到最上面**，看得到「兌換碼（兑换码）」那一列，滑鼠移到右邊空白處。
 5. 開始，兩種方式擇一：
@@ -114,7 +114,7 @@ Windows Defender 等防毒軟體可能把它判定成木馬。名稱結尾是 `!
 確認下載的檔案沒有被竄改：
 
 1. 只從本專案的 [Releases](https://github.com/XiaoYu0708/WhereWindsMeet_AutoRedeem/releases) 下載，並記下檔案旁邊顯示的 SHA-256
-2. 在檔案所在資料夾開 PowerShell 執行 `Get-FileHash RedeemHelper.exe`，兩邊一致就是這裡發佈的檔案
+2. 在檔案所在資料夾開 PowerShell 執行 `Get-FileHash RedeemHelper-v*.zip`（核對的是 zip，不是解壓後的 exe），兩邊一致就是這裡發佈的檔案
 
 核對一致、你也決定要使用時，可在「Windows 安全性 → 病毒與威脅防護 → 保護歷程記錄」只還原或允許這一個檔案，**不需要也不建議關閉防毒**。
 也可以到 [Microsoft 的回報頁面](https://www.microsoft.com/en-us/wdsi/filesubmission) 提交誤判。
